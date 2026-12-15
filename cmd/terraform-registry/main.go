@@ -54,6 +54,7 @@ var (
 	gitHubOwnerFilter          string
 	gitHubTopicFilter          string
 	gitHubModulesFile          string
+	gitHubReloadInterval       time.Duration
 	gitHubProvidersOwnerFilter string
 	gitHubProvidersTopicFilter string
 
@@ -96,6 +97,7 @@ func init() {
 	flag.StringVar(&gitHubOwnerFilter, "github-owner-filter", "", "GitHub org/user repository filter")
 	flag.StringVar(&gitHubTopicFilter, "github-topic-filter", "", "GitHub topic repository filter")
 	flag.StringVar(&gitHubModulesFile, "github-modules-file", "", "JSON encoded file containing a map of module addresses (namespace/name/provider) to GitHub repositories (owner/repo). Replaces module discovery by repository search.")
+	flag.DurationVar(&gitHubReloadInterval, "github-reload-interval", 5*time.Minute, "Interval between reloads of the GitHub store caches, such as 30m or 6h. Set to 0 to load the caches at startup only.")
 	flag.StringVar(&gitHubProvidersOwnerFilter, "github-providers-owner-filter", "", "GitHub providers topic repository filter")
 	flag.StringVar(&gitHubProvidersTopicFilter, "github-providers-topic-filter", "", "GitHub providers topic repository filter")
 
@@ -337,9 +339,17 @@ func gitHubRegistry(reg *registry.Registry) {
 		}
 	}
 
+	if gitHubReloadInterval < 0 {
+		logger.Fatal("-github-reload-interval must not be negative")
+	}
+	if gitHubReloadInterval == 0 {
+		logger.Info("periodic GitHub store cache reload disabled")
+		return
+	}
+
 	// Reload store caches on regular intervals
 	go func() {
-		t := time.NewTicker(5 * time.Minute)
+		t := time.NewTicker(gitHubReloadInterval)
 		defer t.Stop()
 		<-t.C // ignore the first tick
 

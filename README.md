@@ -174,6 +174,9 @@ Use either GITHUB_TOKEN or GITHUB_APPLICATION_ID and GITHUB_PRIVATE_PEM.
     "acme/network/aws": "acme-org/terraform-aws-network"
   }
   ```
+- `-github-reload-interval`: Interval between reloads of the store caches (default: `5m`).
+  Each reload lists the tags of every module repository, which costs at least one GitHub API request per repository.
+  Set to `0` to load the caches at startup only.
 - `-github-providers-owner-filter`: Provider discovery GitHub org/user repository filter
 - `-github-providers-topic-filter`: Provider discovery GitHub topic repository filter
 
