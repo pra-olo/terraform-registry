@@ -411,3 +411,46 @@ func Test_extractOsArch(t *testing.T) {
 		})
 	}
 }
+
+func TestConfiguredModules(t *testing.T) {
+	t.Run("serves the configured address from the mapped repository", func(t *testing.T) {
+		is := is.New(t)
+		// Search has no mock, so a search request fails the reload.
+		mockedHTTPClient := mock.NewMockedHTTPClient(
+			mock.WithRequestMatch(
+				mock.GetReposTagsByOwnerByRepo,
+				[]*github.RepositoryTag{
+					{Name: github.Ptr("v2.0.0")},
+					{Name: github.Ptr("1.1.0")},
+					{Name: github.Ptr("not-a-version")},
+				},
+			),
+		)
+
+		store := &GitHubStore{
+			client:      github.NewClient(mockedHTTPClient),
+			moduleCache: make(map[string][]*core.ModuleVersion),
+			logger:      zap.NewNop(),
+		}
+		is.NoErr(store.SetModuleRepos(map[string]string{"acme/network/aws": "test-owner/terraform-aws-network"}))
+		is.NoErr(store.ReloadCache(context.Background()))
+
+		versions, err := store.ListModuleVersions(context.Background(), "acme", "network", "aws")
+		is.NoErr(err)
+		is.Equal(len(versions), 2)
+		is.Equal(versions[0].Version, "2.0.0")
+		is.Equal(versions[0].SourceURL, "git::ssh://git@github.com/test-owner/terraform-aws-network.git?ref=v2.0.0")
+		is.Equal(versions[1].Version, "1.1.0")
+
+		_, err = store.ListModuleVersions(context.Background(), "test-owner", "terraform-aws-network", "generic")
+		is.True(err != nil)
+	})
+
+	t.Run("rejects malformed entries", func(t *testing.T) {
+		is := is.New(t)
+		store := &GitHubStore{}
+		is.True(store.SetModuleRepos(map[string]string{"acme/network": "test-owner/terraform-aws-network"}) != nil)
+		is.True(store.SetModuleRepos(map[string]string{"acme/network/aws": "terraform-aws-network"}) != nil)
+		is.True(store.SetModuleRepos(map[string]string{"acme//aws": "test-owner/terraform-aws-network"}) != nil)
+	})
+}

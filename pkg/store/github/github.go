@@ -104,6 +104,9 @@ type GitHubStore struct {
 	providerOwnerFilter string
 	// Topic to filter provider repositories by. Leave empty for all.
 	providerTopicFilter string
+	// Explicit map of module address (namespace/name/provider) to GitHub
+	// repository (owner/repo). When set, it replaces repository search.
+	moduleRepos map[string]string
 
 	client                *github.Client
 	moduleCache           map[string][]*core.ModuleVersion
@@ -157,6 +160,37 @@ func NewGitHubStore(ownerFilter, topicFilter, providerOwnerFilter, providerTopic
 		providerCache:         make(map[string]*core.Provider),
 		logger:                logger,
 	}, nil
+}
+
+// SetModuleRepos makes the store serve exactly the given modules, instead of
+// discovering them by repository search. Keys are module addresses in the
+// form namespace/name/provider. Values are GitHub repositories in the form
+// owner/repo.
+func (s *GitHubStore) SetModuleRepos(repos map[string]string) error {
+	for addr, repo := range repos {
+		if !validPath(addr, 3) {
+			return fmt.Errorf("module address '%s' is not in the form namespace/name/provider", addr)
+		}
+		if !validPath(repo, 2) {
+			return fmt.Errorf("repository '%s' for module '%s' is not in the form owner/repo", repo, addr)
+		}
+	}
+	s.moduleRepos = repos
+	return nil
+}
+
+// validPath reports whether p consists of exactly n non-empty parts separated by '/'.
+func validPath(p string, n int) bool {
+	parts := strings.Split(p, "/")
+	if len(parts) != n {
+		return false
+	}
+	for _, part := range parts {
+		if part == "" {
+			return false
+		}
+	}
+	return true
 }
 
 // ListModuleVersions returns a list of module versions.
@@ -474,6 +508,10 @@ func (s *GitHubStore) getGPGPublicKey(ctx context.Context, release *github.Repos
 // Should be called at least once after initialisation and probably on regular
 // intervals afterward to keep moduleCache up-to-date.
 func (s *GitHubStore) ReloadCache(ctx context.Context) error {
+	if s.moduleRepos != nil {
+		return s.reloadConfiguredModules(ctx)
+	}
+
 	repos, err := s.searchModuleRepositories(ctx)
 	if err != nil {
 		return err
@@ -495,20 +533,9 @@ func (s *GitHubStore) ReloadCache(ctx context.Context) error {
 
 		key := fmt.Sprintf("%s/%s/generic", owner, name)
 
-		tags, err := s.listAllRepoTags(ctx, owner, name)
+		versions, err := s.repoModuleVersions(ctx, owner, name)
 		if err != nil {
 			return err
-		}
-
-		versions := make([]*core.ModuleVersion, 0)
-		for _, tag := range tags {
-			version := strings.TrimPrefix(tag.GetName(), "v") // Terraform uses SemVer names without 'v' prefix
-			if _, err := goversion.NewSemver(version); err == nil {
-				versions = append(versions, &core.ModuleVersion{
-					Version:   version,
-					SourceURL: fmt.Sprintf("git::ssh://git@github.com/%s/%s.git?ref=%s", owner, name, tag.GetName()),
-				})
-			}
 		}
 
 		s.logger.Debug("found module",
@@ -527,6 +554,55 @@ func (s *GitHubStore) ReloadCache(ctx context.Context) error {
 	s.moduleMut.Unlock()
 
 	return nil
+}
+
+// reloadConfiguredModules reloads the moduleCache from the explicit module map.
+func (s *GitHubStore) reloadConfiguredModules(ctx context.Context) error {
+	fresh := make(map[string][]*core.ModuleVersion, len(s.moduleRepos))
+
+	for key, repo := range s.moduleRepos {
+		owner, name, _ := strings.Cut(repo, "/")
+
+		versions, err := s.repoModuleVersions(ctx, owner, name)
+		if err != nil {
+			return fmt.Errorf("listing tags of '%s' for module '%s': %w", repo, key, err)
+		}
+
+		s.logger.Debug("loaded configured module",
+			zap.String("name", key),
+			zap.String("repo", repo),
+			zap.Int("version_count", len(versions)),
+		)
+
+		fresh[key] = versions
+	}
+
+	s.moduleMut.Lock()
+	s.moduleCache = fresh
+	s.moduleMut.Unlock()
+
+	return nil
+}
+
+// repoModuleVersions returns a module version for each SemVer tag in the repository.
+func (s *GitHubStore) repoModuleVersions(ctx context.Context, owner, name string) ([]*core.ModuleVersion, error) {
+	tags, err := s.listAllRepoTags(ctx, owner, name)
+	if err != nil {
+		return nil, err
+	}
+
+	versions := make([]*core.ModuleVersion, 0)
+	for _, tag := range tags {
+		version := strings.TrimPrefix(tag.GetName(), "v") // Terraform uses SemVer names without 'v' prefix
+		if _, err := goversion.NewSemver(version); err == nil {
+			versions = append(versions, &core.ModuleVersion{
+				Version:   version,
+				SourceURL: fmt.Sprintf("git::ssh://git@github.com/%s/%s.git?ref=%s", owner, name, tag.GetName()),
+			})
+		}
+	}
+
+	return versions, nil
 }
 
 // listAllRepoTags lists all tags for the specified repository.

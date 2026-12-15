@@ -166,6 +166,14 @@ Use either GITHUB_TOKEN or GITHUB_APPLICATION_ID and GITHUB_PRIVATE_PEM.
 - `-store github`
 - `-github-owner-filter`: Module discovery GitHub org/user repository filter
 - `-github-topic-filter`: Module discovery GitHub topic repository filter
+- `-github-modules-file`: JSON encoded file containing a map of module addresses to GitHub repositories.
+  When set, the store serves only these modules and does not search for repositories.
+  The module address can use any provider name.
+  ```json
+  {
+    "acme/network/aws": "acme-org/terraform-aws-network"
+  }
+  ```
 - `-github-providers-owner-filter`: Provider discovery GitHub org/user repository filter
 - `-github-providers-topic-filter`: Provider discovery GitHub topic repository filter
 

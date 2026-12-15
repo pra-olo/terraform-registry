@@ -53,6 +53,7 @@ var (
 	githubApplicationID        string
 	gitHubOwnerFilter          string
 	gitHubTopicFilter          string
+	gitHubModulesFile          string
 	gitHubProvidersOwnerFilter string
 	gitHubProvidersTopicFilter string
 
@@ -94,6 +95,7 @@ func init() {
 
 	flag.StringVar(&gitHubOwnerFilter, "github-owner-filter", "", "GitHub org/user repository filter")
 	flag.StringVar(&gitHubTopicFilter, "github-topic-filter", "", "GitHub topic repository filter")
+	flag.StringVar(&gitHubModulesFile, "github-modules-file", "", "JSON encoded file containing a map of module addresses (namespace/name/provider) to GitHub repositories (owner/repo). Replaces module discovery by repository search.")
 	flag.StringVar(&gitHubProvidersOwnerFilter, "github-providers-owner-filter", "", "GitHub providers topic repository filter")
 	flag.StringVar(&gitHubProvidersTopicFilter, "github-providers-topic-filter", "", "GitHub providers topic repository filter")
 
@@ -283,8 +285,8 @@ func gitHubRegistry(reg *registry.Registry) {
 	if gitHubToken == "" && (githubPrivatePem == "" || githubApplicationID == "") {
 		logger.Fatal("either GITHUB_TOKEN must be set, or GITHUB_PRIVATE_PEM and GITHUB_APPLICATION_ID")
 	}
-	if gitHubOwnerFilter == "" && gitHubTopicFilter == "" {
-		logger.Fatal("at least one of -github-owner-filter and -github-topic-filter must be set")
+	if gitHubModulesFile == "" && gitHubOwnerFilter == "" && gitHubTopicFilter == "" {
+		logger.Fatal("at least one of -github-modules-file, -github-owner-filter and -github-topic-filter must be set")
 	}
 
 	if reg.IsProviderEnabled && gitHubProvidersOwnerFilter == "" && gitHubProvidersTopicFilter == "" {
@@ -298,6 +300,20 @@ func gitHubRegistry(reg *registry.Registry) {
 	}, logger.Named("github store"))
 	if err != nil {
 		logger.Fatal(fmt.Sprintf("failed setting up github store, err: %s", err))
+	}
+	if gitHubModulesFile != "" {
+		b, err := os.ReadFile(gitHubModulesFile)
+		if err != nil {
+			logger.Fatal("failed to read GitHub modules file", zap.Error(err))
+		}
+		repos := make(map[string]string)
+		if err := json.Unmarshal(b, &repos); err != nil {
+			logger.Fatal("failed to parse GitHub modules file", zap.Error(err))
+		}
+		if err := store.SetModuleRepos(repos); err != nil {
+			logger.Fatal("invalid GitHub modules file", zap.Error(err))
+		}
+		logger.Info("serving configured modules only", zap.Int("module_count", len(repos)))
 	}
 	reg.SetModuleStore(store)
 	reg.SetProviderStore(store)
