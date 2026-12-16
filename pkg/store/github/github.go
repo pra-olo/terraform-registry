@@ -107,6 +107,13 @@ type GitHubStore struct {
 	// Explicit map of module address (namespace/name/provider) to GitHub
 	// repository (owner/repo). When set, it replaces repository search.
 	moduleRepos map[string]string
+	// When positive, modules load on request and reload after this age.
+	moduleMaxAge time.Duration
+	// Time each module was last loaded on request.
+	moduleLoadedAt map[string]time.Time
+	moduleLoadMut  sync.Mutex
+	// Clock override for tests.
+	clock func() time.Time
 
 	client                *github.Client
 	moduleCache           map[string][]*core.ModuleVersion
@@ -193,29 +200,95 @@ func validPath(p string, n int) bool {
 	return true
 }
 
-// ListModuleVersions returns a list of module versions.
-func (s *GitHubStore) ListModuleVersions(ctx context.Context, namespace, name, provider string) ([]*core.ModuleVersion, error) {
-	s.moduleMut.RLock()
-	defer s.moduleMut.RUnlock()
+// SetModuleMaxAge makes the store load the versions of a configured module
+// when the module is first requested, and again when a request finds the
+// loaded versions older than maxAge. ReloadCache then no longer loads modules.
+// Requires SetModuleRepos.
+func (s *GitHubStore) SetModuleMaxAge(maxAge time.Duration) error {
+	if maxAge <= 0 {
+		return fmt.Errorf("module max age must be positive")
+	}
+	if s.moduleRepos == nil {
+		return fmt.Errorf("module max age requires configured module repositories")
+	}
+	s.moduleMaxAge = maxAge
+	return nil
+}
 
-	key := cacheKey(namespace, name, provider)
-	versions, ok := s.moduleCache[key]
+// moduleVersions returns the versions of a module, loading them from GitHub
+// first when the store loads modules on request.
+func (s *GitHubStore) moduleVersions(ctx context.Context, key string) ([]*core.ModuleVersion, error) {
+	if s.moduleMaxAge <= 0 {
+		s.moduleMut.RLock()
+		defer s.moduleMut.RUnlock()
+
+		versions, ok := s.moduleCache[key]
+		if !ok {
+			return nil, fmt.Errorf("module '%s' not found", key)
+		}
+		return versions, nil
+	}
+
+	repo, ok := s.moduleRepos[key]
 	if !ok {
 		return nil, fmt.Errorf("module '%s' not found", key)
 	}
 
+	// One load at a time, so concurrent requests for a module cost one query.
+	s.moduleLoadMut.Lock()
+	defer s.moduleLoadMut.Unlock()
+
+	s.moduleMut.RLock()
+	versions, cached := s.moduleCache[key]
+	loadedAt := s.moduleLoadedAt[key]
+	s.moduleMut.RUnlock()
+
+	if cached && s.now().Sub(loadedAt) < s.moduleMaxAge {
+		return versions, nil
+	}
+
+	owner, name, _ := strings.Cut(repo, "/")
+	versions, err := s.repoModuleVersions(ctx, owner, name)
+	if err != nil {
+		return nil, fmt.Errorf("listing tags of '%s' for module '%s': %w", repo, key, err)
+	}
+
+	s.logger.Debug("loaded module on request",
+		zap.String("name", key),
+		zap.String("repo", repo),
+		zap.Int("version_count", len(versions)),
+	)
+
+	s.moduleMut.Lock()
+	s.moduleCache[key] = versions
+	if s.moduleLoadedAt == nil {
+		s.moduleLoadedAt = make(map[string]time.Time)
+	}
+	s.moduleLoadedAt[key] = s.now()
+	s.moduleMut.Unlock()
+
 	return versions, nil
+}
+
+// now returns the current time, or the time of the test clock when one is set.
+func (s *GitHubStore) now() time.Time {
+	if s.clock != nil {
+		return s.clock()
+	}
+	return time.Now()
+}
+
+// ListModuleVersions returns a list of module versions.
+func (s *GitHubStore) ListModuleVersions(ctx context.Context, namespace, name, provider string) ([]*core.ModuleVersion, error) {
+	return s.moduleVersions(ctx, cacheKey(namespace, name, provider))
 }
 
 // GetModuleVersion returns single module version.
 func (s *GitHubStore) GetModuleVersion(ctx context.Context, namespace, name, provider, version string) (*core.ModuleVersion, error) {
-	s.moduleMut.RLock()
-	defer s.moduleMut.RUnlock()
-
 	key := cacheKey(namespace, name, provider)
-	versions, ok := s.moduleCache[key]
-	if !ok {
-		return nil, fmt.Errorf("module '%s' not found", key)
+	versions, err := s.moduleVersions(ctx, key)
+	if err != nil {
+		return nil, err
 	}
 
 	for _, v := range versions {
@@ -508,6 +581,11 @@ func (s *GitHubStore) getGPGPublicKey(ctx context.Context, release *github.Repos
 // Should be called at least once after initialisation and probably on regular
 // intervals afterward to keep moduleCache up-to-date.
 func (s *GitHubStore) ReloadCache(ctx context.Context) error {
+	if s.moduleMaxAge > 0 {
+		// Modules load on request.
+		return nil
+	}
+
 	if s.moduleRepos != nil {
 		return s.reloadConfiguredModules(ctx)
 	}

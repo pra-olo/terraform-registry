@@ -55,6 +55,7 @@ var (
 	gitHubTopicFilter          string
 	gitHubModulesFile          string
 	gitHubReloadInterval       time.Duration
+	gitHubModulesMaxAge        time.Duration
 	gitHubProvidersOwnerFilter string
 	gitHubProvidersTopicFilter string
 
@@ -97,6 +98,7 @@ func init() {
 	flag.StringVar(&gitHubOwnerFilter, "github-owner-filter", "", "GitHub org/user repository filter")
 	flag.StringVar(&gitHubTopicFilter, "github-topic-filter", "", "GitHub topic repository filter")
 	flag.StringVar(&gitHubModulesFile, "github-modules-file", "", "JSON encoded file containing a map of module addresses (namespace/name/provider) to GitHub repositories (owner/repo). Replaces module discovery by repository search.")
+	flag.DurationVar(&gitHubModulesMaxAge, "github-modules-max-age", 0, "Load the versions of a module when it is requested, and again when a request finds them older than this age, such as 1h. Requires -github-modules-file. The default of 0 loads all modules at startup and on every reload interval.")
 	flag.DurationVar(&gitHubReloadInterval, "github-reload-interval", 5*time.Minute, "Interval between reloads of the GitHub store caches, such as 30m or 6h. Set to 0 to load the caches at startup only.")
 	flag.StringVar(&gitHubProvidersOwnerFilter, "github-providers-owner-filter", "", "GitHub providers topic repository filter")
 	flag.StringVar(&gitHubProvidersTopicFilter, "github-providers-topic-filter", "", "GitHub providers topic repository filter")
@@ -316,6 +318,12 @@ func gitHubRegistry(reg *registry.Registry) {
 			logger.Fatal("invalid GitHub modules file", zap.Error(err))
 		}
 		logger.Info("serving configured modules only", zap.Int("module_count", len(repos)))
+	}
+	if gitHubModulesMaxAge != 0 {
+		if err := store.SetModuleMaxAge(gitHubModulesMaxAge); err != nil {
+			logger.Fatal("invalid -github-modules-max-age", zap.Error(err))
+		}
+		logger.Info("loading modules on request", zap.Duration("max_age", gitHubModulesMaxAge))
 	}
 	reg.SetModuleStore(store)
 	reg.SetProviderStore(store)

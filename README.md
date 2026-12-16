@@ -174,6 +174,11 @@ Use either GITHUB_TOKEN or GITHUB_APPLICATION_ID and GITHUB_PRIVATE_PEM.
     "acme/network/aws": "acme-org/terraform-aws-network"
   }
   ```
+- `-github-modules-max-age`: Load the versions of a module when it is requested, not at startup (default: `0`, disabled).
+  A later request loads them again when they are older than this age, such as `1h`.
+  A module that is never requested costs no GitHub API requests.
+  Restart the registry to load new versions sooner.
+  Requires `-github-modules-file`.
 - `-github-reload-interval`: Interval between reloads of the store caches (default: `5m`).
   Each reload lists the tags of every module repository, which costs at least one GitHub API request per repository.
   Set to `0` to load the caches at startup only.

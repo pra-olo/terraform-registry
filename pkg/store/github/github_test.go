@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"reflect"
 	"testing"
+	"time"
 
 	"github.com/google/go-github/v76/github"
 	"github.com/matryer/is"
@@ -444,6 +445,74 @@ func TestConfiguredModules(t *testing.T) {
 
 		_, err = store.ListModuleVersions(context.Background(), "test-owner", "terraform-aws-network", "generic")
 		is.True(err != nil)
+	})
+
+	t.Run("loads a module on request and again after the max age", func(t *testing.T) {
+		is := is.New(t)
+		tagRequests := 0
+		mockedHTTPClient := mock.NewMockedHTTPClient(
+			mock.WithRequestMatchHandler(
+				mock.GetReposTagsByOwnerByRepo,
+				http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					tagRequests++
+					_, _ = w.Write(mock.MustMarshal([]*github.RepositoryTag{
+						{Name: github.Ptr(fmt.Sprintf("v1.%d.0", tagRequests))},
+					}))
+				}),
+			),
+		)
+
+		now := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+		store := &GitHubStore{
+			client:      github.NewClient(mockedHTTPClient),
+			moduleCache: make(map[string][]*core.ModuleVersion),
+			logger:      zap.NewNop(),
+			clock:       func() time.Time { return now },
+		}
+		is.NoErr(store.SetModuleRepos(map[string]string{
+			"acme/network/aws": "test-owner/terraform-aws-network",
+			"acme/queue/aws":   "test-owner/terraform-aws-queue",
+		}))
+		is.NoErr(store.SetModuleMaxAge(time.Hour))
+
+		// A reload loads nothing.
+		is.NoErr(store.ReloadCache(context.Background()))
+		is.Equal(tagRequests, 0)
+
+		// The first request loads the requested module only.
+		versions, err := store.ListModuleVersions(context.Background(), "acme", "network", "aws")
+		is.NoErr(err)
+		is.Equal(tagRequests, 1)
+		is.Equal(versions[0].Version, "1.1.0")
+
+		// Requests within the max age use the loaded versions.
+		now = now.Add(59 * time.Minute)
+		_, err = store.GetModuleVersion(context.Background(), "acme", "network", "aws", "1.1.0")
+		is.NoErr(err)
+		_, err = store.ListModuleVersions(context.Background(), "acme", "network", "aws")
+		is.NoErr(err)
+		is.Equal(tagRequests, 1)
+
+		// A request after the max age loads the module again.
+		now = now.Add(2 * time.Minute)
+		versions, err = store.ListModuleVersions(context.Background(), "acme", "network", "aws")
+		is.NoErr(err)
+		is.Equal(tagRequests, 2)
+		is.Equal(versions[0].Version, "1.2.0")
+
+		// A module that is not configured is not found, and costs no request.
+		_, err = store.ListModuleVersions(context.Background(), "acme", "missing", "aws")
+		is.True(err != nil)
+		is.Equal(tagRequests, 2)
+	})
+
+	t.Run("max age requires configured modules and a positive age", func(t *testing.T) {
+		is := is.New(t)
+		store := &GitHubStore{}
+		is.True(store.SetModuleMaxAge(time.Hour) != nil)
+		is.NoErr(store.SetModuleRepos(map[string]string{"acme/network/aws": "test-owner/terraform-aws-network"}))
+		is.True(store.SetModuleMaxAge(0) != nil)
+		is.NoErr(store.SetModuleMaxAge(time.Hour))
 	})
 
 	t.Run("rejects malformed entries", func(t *testing.T) {
